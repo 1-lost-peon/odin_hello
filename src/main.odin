@@ -4,6 +4,7 @@ import "core:fmt"
 import "core:math"
 import rl "vendor:raylib"
 import ecs "../ode_ecs"
+import jph "../jolt"
 
 
 PLAYER_SCALE :: f32(1.0)
@@ -16,6 +17,14 @@ MODEL_YAW_OFFSET  :: f32(0.0)
 CAMERA_START_HEIGHT :: f32(25.0)
 CAMERA_DISTANCE     :: f32(14.0)
 CAMERA_STEP         :: f32(1.0)
+
+OBJECT_LAYER_NON_MOVING: jph.ObjectLayer = 0
+OBJECT_LAYER_MOVING:     jph.ObjectLayer = 1
+OBJECT_LAYER_COUNT :: 2
+
+BROAD_PHASE_NON_MOVING: jph.BroadPhaseLayer = 0
+BROAD_PHASE_MOVING:     jph.BroadPhaseLayer = 1
+BROAD_PHASE_COUNT :: 2
 
 
 Transform :: struct {
@@ -104,6 +113,106 @@ main :: proc() {
 	// assert(rl.IsModelValid(soldier_model))
 
 	soldier_bounds := rl.GetModelBoundingBox(soldier_model)
+
+    // ------------------------------------------------------------
+    // Jolt Physics
+    // ------------------------------------------------------------
+
+    assert(jph.Init(), "Failed to initialize Jolt")
+    defer jph.Shutdown()
+
+    fmt.println("Jolt initialized")
+
+    job_system := jph.JobSystemThreadPool_Create(nil)
+    assert(job_system != nil)
+    defer jph.JobSystem_Destroy(job_system)
+
+
+    // Object collision rules
+    object_layer_filter :=
+        jph.ObjectLayerPairFilterTable_Create(OBJECT_LAYER_COUNT)
+
+    assert(object_layer_filter != nil)
+
+    jph.ObjectLayerPairFilterTable_EnableCollision(
+        object_layer_filter,
+        OBJECT_LAYER_MOVING,
+        OBJECT_LAYER_MOVING,
+    )
+
+    jph.ObjectLayerPairFilterTable_EnableCollision(
+        object_layer_filter,
+        OBJECT_LAYER_MOVING,
+        OBJECT_LAYER_NON_MOVING,
+    )
+
+
+    // Broad phase layers
+    broad_phase_interface :=
+        jph.BroadPhaseLayerInterfaceTable_Create(
+            OBJECT_LAYER_COUNT,
+            BROAD_PHASE_COUNT,
+        )
+
+    assert(broad_phase_interface != nil)
+
+    jph.BroadPhaseLayerInterfaceTable_MapObjectToBroadPhaseLayer(
+        broad_phase_interface,
+        OBJECT_LAYER_NON_MOVING,
+        BROAD_PHASE_NON_MOVING,
+    )
+
+    jph.BroadPhaseLayerInterfaceTable_MapObjectToBroadPhaseLayer(
+        broad_phase_interface,
+        OBJECT_LAYER_MOVING,
+        BROAD_PHASE_MOVING,
+    )
+
+
+    // Object -> broad phase filtering
+    object_vs_broad_phase_filter :=
+        jph.ObjectVsBroadPhaseLayerFilterTable_Create(
+            broad_phase_interface,
+            BROAD_PHASE_COUNT,
+            object_layer_filter,
+            OBJECT_LAYER_COUNT,
+        )
+
+    assert(object_vs_broad_phase_filter != nil)
+
+
+    // Physics world
+    physics_settings := jph.PhysicsSystemSettings{
+        maxBodies                     = 1024,
+        numBodyMutexes                = 0,
+        maxBodyPairs                  = 1024,
+        maxContactConstraints         = 1024,
+        broadPhaseLayerInterface      = broad_phase_interface,
+        objectLayerPairFilter         = object_layer_filter,
+        objectVsBroadPhaseLayerFilter = object_vs_broad_phase_filter,
+    }
+
+    physics_system :=
+        jph.PhysicsSystem_Create(&physics_settings)
+
+    assert(physics_system != nil)
+    defer jph.PhysicsSystem_Destroy(physics_system)
+
+    body_interface :=
+        jph.PhysicsSystem_GetBodyInterface(physics_system)
+
+    assert(body_interface != nil)
+
+
+    // Match the gravity you've already been using.
+    gravity := jph.Vec3{0, -20, 0}
+
+    jph.PhysicsSystem_SetGravity(
+        physics_system,
+        &gravity,
+    )
+
+    fmt.println("Jolt physics world initialized")
 
 
 	// ------------------------------------------------------------
