@@ -11,6 +11,9 @@ PLAYER_SCALE :: f32(1.0)
 FLOOR_Y      :: f32(0.0)
 GRAVITY      :: f32(-20.0)
 
+PLAYER_CAPSULE_RADIUS      :: f32(0.35)
+PLAYER_CAPSULE_HALF_HEIGHT :: f32(0.55)
+
 PLAYER_SPEED      :: f32(6.0)
 MODEL_YAW_OFFSET  :: f32(0.0)
 
@@ -37,6 +40,11 @@ Player_Controller :: struct {
 	speed: f32,
 }
 
+Physics_Body :: struct {
+	id:              jph.BodyID,
+	visual_y_offset: f32,
+}
+
 Velocity :: struct {
 	value: [3]f32,
 }
@@ -48,12 +56,6 @@ Model_Renderer :: struct {
 Box_Renderer :: struct {
 	size:  [3]f32,
 	color: rl.Color,
-}
-
-// The lowest Y point of the model in local coordinates.
-// This lets us place the soldier's actual feet on the floor.
-Ground_Collider :: struct {
-	local_min_y: f32,
 }
 
 
@@ -228,16 +230,20 @@ main :: proc() {
 	models:     ecs.Table(Model_Renderer)
 	boxes:      ecs.Table(Box_Renderer)
 	velocities: ecs.Table(Velocity)
-	colliders:  ecs.Table(Ground_Collider)
     players: ecs.Table(Player_Controller)
+    physics_bodies: ecs.Table(Physics_Body)
 
 	assert(ecs.table_init(&transforms, db = &db, cap = 128) == nil)
 	assert(ecs.table_init(&models,     db = &db, cap = 128) == nil)
 	assert(ecs.table_init(&boxes,      db = &db, cap = 128) == nil)
 	assert(ecs.table_init(&velocities, db = &db, cap = 128) == nil)
-	assert(ecs.table_init(&colliders,  db = &db, cap = 128) == nil)
     assert(ecs.table_init(
         &players,
+        db = &db,
+        cap = 128,
+    ) == nil)
+    assert(ecs.table_init(
+        &physics_bodies,
         db = &db,
         cap = 128,
     ) == nil)
@@ -248,7 +254,7 @@ main :: proc() {
 
 	model_view: ecs.View
 	box_view: ecs.View
-	physics_view: ecs.View
+    physics_sync_view: ecs.View
     player_view: ecs.View
 
 	assert(ecs.view_init(
@@ -263,18 +269,17 @@ main :: proc() {
 		{&transforms, &boxes},
 	) == nil)
 
-	assert(ecs.view_init(
-		&physics_view,
-		&db,
-		{&transforms, &velocities, &colliders},
-	) == nil)
+    assert(ecs.view_init(
+        &physics_sync_view,
+        &db,
+        {&transforms, &physics_bodies},
+    ) == nil)
 
     assert(ecs.view_init(
         &player_view,
         &db,
-        {&transforms, &velocities, &players},
+        {&transforms, &velocities, &players, &physics_bodies},
     ) == nil)
-
 
 	// ------------------------------------------------------------
 	// Soldier entity
@@ -302,13 +307,6 @@ main :: proc() {
 	assert(velocity_err == nil)
 
 	velocity^ = Velocity{}
-
-	collider, collider_err := ecs.add_component(&colliders, soldier)
-	assert(collider_err == nil)
-
-	collider^ = Ground_Collider{
-		local_min_y = soldier_bounds.min[1],
-	}
 
     player_controller: ^Player_Controller
     player_controller, err =
@@ -346,6 +344,156 @@ main :: proc() {
 		color = rl.GRAY,
 	}
 
+    // ------------------------------------------------------------
+    // Jolt player body
+    // ------------------------------------------------------------
+
+    player_shape := jph.CapsuleShape_Create(
+        PLAYER_CAPSULE_HALF_HEIGHT,
+        PLAYER_CAPSULE_RADIUS,
+    )
+    assert(player_shape != nil)
+
+    capsule_half_total :=
+        PLAYER_CAPSULE_HALF_HEIGHT +
+        PLAYER_CAPSULE_RADIUS
+
+    // Align the visual model's feet with the bottom of the capsule.
+    visual_y_offset :=
+        -capsule_half_total -
+        soldier_bounds.min[1] * PLAYER_SCALE
+
+    player_body_position := jph.RVec3{
+        transform.position[0],
+        transform.position[1] - visual_y_offset,
+        transform.position[2],
+    }
+
+    player_body_settings :=
+        jph.BodyCreationSettings_Create3(
+            cast(^jph.Shape)player_shape,
+            &player_body_position,
+            nil,
+            .Dynamic,
+            OBJECT_LAYER_MOVING,
+        )
+
+    assert(player_body_settings != nil)
+
+    // Translation only: X/Y/Z.
+    // The capsule cannot fall over or rotate.
+    jph.BodyCreationSettings_SetAllowedDOFs(
+        player_body_settings,
+        cast(jph.AllowedDOFs)(7),
+    )
+
+    // We directly control horizontal velocity.
+    jph.BodyCreationSettings_SetFriction(
+        player_body_settings,
+        0,
+    )
+
+    player_body_id :=
+        jph.BodyInterface_CreateAndAddBody(
+            body_interface,
+            player_body_settings,
+            .Activate,
+        )
+
+    jph.BodyCreationSettings_Destroy(player_body_settings)
+    jph.Shape_Destroy(cast(^jph.Shape)player_shape)
+
+    defer jph.BodyInterface_RemoveAndDestroyBody(
+        body_interface,
+        player_body_id,
+    )
+
+    fmt.println(
+        "Physics bodies before add: ",
+        len(ecs.slice(&physics_bodies)),
+    )
+
+    existing_physics_body :=
+        ecs.get_component(&physics_bodies, soldier)
+
+    fmt.println(
+        "Soldier already has Physics_Body: ",
+        existing_physics_body != nil,
+    )
+
+    physics_body, physics_body_err :=
+        ecs.add_component(&physics_bodies, soldier)
+
+    if physics_body_err != nil {
+        fmt.println("Physics_Body ECS error:", physics_body_err)
+    }
+
+    assert(physics_body_err == nil)
+
+    physics_body^ = Physics_Body{
+        id              = player_body_id,
+        visual_y_offset = visual_y_offset,
+    }
+
+    // ------------------------------------------------------------
+    // Jolt floor body
+    // ------------------------------------------------------------
+
+    floor_half_extents := jph.Vec3{
+        10,
+        0.5,
+        10,
+    }
+
+    floor_shape := jph.BoxShape_Create(
+        &floor_half_extents,
+        jph.DEFAULT_CONVEX_RADIUS,
+    )
+    assert(floor_shape != nil)
+
+    floor_position := jph.RVec3{
+        0,
+        -0.5,
+        0,
+    }
+
+    floor_settings :=
+        jph.BodyCreationSettings_Create3(
+            cast(^jph.Shape)floor_shape,
+            &floor_position,
+            nil,
+            .Static,
+            OBJECT_LAYER_NON_MOVING,
+        )
+
+    assert(floor_settings != nil)
+
+    floor_body_id :=
+        jph.BodyInterface_CreateAndAddBody(
+            body_interface,
+            floor_settings,
+            .DontActivate,
+        )
+
+    jph.BodyCreationSettings_Destroy(floor_settings)
+    jph.Shape_Destroy(cast(^jph.Shape)floor_shape)
+
+    defer jph.BodyInterface_RemoveAndDestroyBody(
+        body_interface,
+        floor_body_id,
+    )
+
+    // platform_physics, platform_physics_err :=
+    //     ecs.add_component(&physics_bodies, platform)
+
+    // assert(platform_physics_err == nil)
+
+    // platform_physics^ = Physics_Body{
+    //     id              = floor_body_id,
+    //     visual_y_offset = 0,
+    // }
+
+    jph.PhysicsSystem_OptimizeBroadPhase(physics_system)
 
 	// ------------------------------------------------------------
 	// Game loop
@@ -397,6 +545,7 @@ main :: proc() {
         player_transforms := ecs.slice(&player_view, Transform)
         player_velocities := ecs.slice(&player_view, Velocity)
         player_controllers := ecs.slice(&player_view, Player_Controller)
+        player_physics_bodies := ecs.slice(&player_view, Physics_Body)
 
         for i in 0..<len(player_transforms) {
             v := player_velocities[i]
@@ -434,47 +583,118 @@ main :: proc() {
 
             v.value[0] = move_x * controller.speed
             v.value[2] = move_z * controller.speed
+
+            body := player_physics_bodies[i]
+
+            jolt_velocity: jph.Vec3
+
+            jph.BodyInterface_GetLinearVelocity(
+                body_interface,
+                body.id,
+                &jolt_velocity,
+            )
+
+            // We control X/Z.
+            // Jolt retains control of Y for gravity.
+            jolt_velocity[0] = v.value[0]
+            jolt_velocity[2] = v.value[2]
+
+            jph.BodyInterface_SetLinearVelocity(
+                body_interface,
+                body.id,
+                &jolt_velocity,
+            )
+
+            if move_x != 0 || move_z != 0 {
+                jph.BodyInterface_ActivateBody(
+                    body_interface,
+                    body.id,
+                )
+            }
         }
 
 		// ========================================================
 		// Physics system
 		// ========================================================
 
-		physics_transforms := ecs.slice(&physics_view, Transform)
-		physics_velocities := ecs.slice(&physics_view, Velocity)
-		physics_colliders  := ecs.slice(&physics_view, Ground_Collider)
+		// physics_transforms := ecs.slice(&physics_view, Transform)
+		// physics_velocities := ecs.slice(&physics_view, Velocity)
+		// physics_colliders  := ecs.slice(&physics_view, Ground_Collider)
 
-		for i in 0..<len(physics_transforms) {
-			t := physics_transforms[i]
-			v := physics_velocities[i]
-			c := physics_colliders[i]
-
-
-			// Gravity
-			v.value[1] += GRAVITY * dt
+		// for i in 0..<len(physics_transforms) {
+		// 	t := physics_transforms[i]
+		// 	v := physics_velocities[i]
+		// 	c := physics_colliders[i]
 
 
-			// Integrate velocity
-			t.position[0] += v.value[0] * dt
-			t.position[1] += v.value[1] * dt
-			t.position[2] += v.value[2] * dt
+		// 	// Gravity
+		// 	v.value[1] += GRAVITY * dt
 
 
-			// Bottom of the actual model
-			model_bottom :=
-				t.position[1] +
-				c.local_min_y * t.scale
+		// 	// Integrate velocity
+		// 	t.position[0] += v.value[0] * dt
+		// 	t.position[1] += v.value[1] * dt
+		// 	t.position[2] += v.value[2] * dt
 
 
-			// Simple platform collision
-			if model_bottom < FLOOR_Y {
-				t.position[1] =
-					FLOOR_Y -
-					c.local_min_y * t.scale
+		// 	// Bottom of the actual model
+		// 	model_bottom :=
+		// 		t.position[1] +
+		// 		c.local_min_y * t.scale
 
-				v.value[1] = 0
-			}
-		}
+
+		// 	// Simple platform collision
+		// 	if model_bottom < FLOOR_Y {
+		// 		t.position[1] =
+		// 			FLOOR_Y -
+		// 			c.local_min_y * t.scale
+
+		// 		v.value[1] = 0
+		// 	}
+		// }
+
+        
+
+        // ============================================================
+        // Jolt physics
+        // ============================================================
+
+        _ = jph.PhysicsSystem_Update(
+            physics_system,
+            dt,
+            1,
+            job_system,
+        )
+
+
+        // ============================================================
+        // Sync Jolt -> ECS
+        // ============================================================
+
+        physics_transforms :=
+            ecs.slice(&physics_sync_view, Transform)
+
+        physics_body_components :=
+            ecs.slice(&physics_sync_view, Physics_Body)
+
+        for i in 0..<len(physics_transforms) {
+            t := physics_transforms[i]
+            body := physics_body_components[i]
+
+            body_position: jph.RVec3
+
+            jph.BodyInterface_GetPosition(
+                body_interface,
+                body.id,
+                &body_position,
+            )
+
+            t.position[0] = body_position[0]
+            t.position[1] =
+                body_position[1] +
+                body.visual_y_offset
+            t.position[2] = body_position[2]
+        }
 
         // ============================================================
         // Camera follow
