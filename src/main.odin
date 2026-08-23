@@ -483,116 +483,9 @@ main :: proc() {
 	for !rl.WindowShouldClose() {
 		dt := rl.GetFrameTime()
 
-        // ============================================================
-        // Temporary camera tuning
-        // ============================================================
+        tune_camera(&camera_height)
 
-        camera_changed := false
-
-        if rl.IsKeyPressed(.UP) {
-            camera_height += CAMERA_STEP
-            camera_changed = true
-        }
-
-        if rl.IsKeyPressed(.DOWN) {
-            camera_height -= CAMERA_STEP
-
-            if camera_height < 1 {
-                camera_height = 1
-            }
-
-            camera_changed = true
-        }
-
-        if camera_changed {
-            camera_angle :=
-                math.atan2(
-                    f64(camera_height),
-                    f64(CAMERA_DISTANCE),
-                ) * 180.0 / math.PI
-
-            fmt.printf(
-                "Camera -> Height: %.1f | Distance: %.1f | Angle: %.1f degrees\n",
-                camera_height,
-                CAMERA_DISTANCE,
-                camera_angle,
-            )
-        }
-
-        // ============================================================
-        // Player input
-        // ============================================================
-
-        player_transforms := ecs.slice(&player_view, Transform)
-        player_velocities := ecs.slice(&player_view, Velocity)
-        player_controllers := ecs.slice(&player_view, Player_Controller)
-        player_physics_bodies := ecs.slice(&player_view, Physics_Body)
-
-        for i in 0..<len(player_transforms) {
-            v := player_velocities[i]
-            controller := player_controllers[i]
-
-            move_x: f32 = 0
-            move_z: f32 = 0
-
-            if rl.IsKeyDown(.W) {
-                move_z -= 1
-            }
-
-            if rl.IsKeyDown(.S) {
-                move_z += 1
-            }
-
-            if rl.IsKeyDown(.A) {
-                move_x -= 1
-            }
-
-            if rl.IsKeyDown(.D) {
-                move_x += 1
-            }
-
-            // Prevent diagonal movement from being faster
-            length := math.sqrt(
-                move_x * move_x +
-                move_z * move_z,
-            )
-
-            if length > 0 {
-                move_x /= length
-                move_z /= length
-            }
-
-            v.value[0] = move_x * controller.speed
-            v.value[2] = move_z * controller.speed
-
-            body := player_physics_bodies[i]
-
-            jolt_velocity: jph.Vec3
-
-            jph.BodyInterface_GetLinearVelocity(
-                body_interface,
-                body.id,
-                &jolt_velocity,
-            )
-
-            // We control X/Z.
-            // Jolt retains control of Y for gravity.
-            jolt_velocity[0] = v.value[0]
-            jolt_velocity[2] = v.value[2]
-
-            jph.BodyInterface_SetLinearVelocity(
-                body_interface,
-                body.id,
-                &jolt_velocity,
-            )
-
-            if move_x != 0 || move_z != 0 {
-                jph.BodyInterface_ActivateBody(
-                    body_interface,
-                    body.id,
-                )
-            }
-        }
+        player_transforms := get_player_tranforms(&player_view, body_interface)
 
         // ============================================================
         // Jolt physics
@@ -605,181 +498,316 @@ main :: proc() {
             job_system,
         )
 
+        update_ecs_physics(&physics_sync_view, body_interface)
 
-        // ============================================================
-        // Sync Jolt -> ECS
-        // ============================================================
+        update_camera_position(&player_transforms, &player_view, &camera, &camera_height)
 
-        physics_transforms :=
-            ecs.slice(&physics_sync_view, Transform)
-
-        physics_body_components :=
-            ecs.slice(&physics_sync_view, Physics_Body)
-
-        for i in 0..<len(physics_transforms) {
-            t := physics_transforms[i]
-            body := physics_body_components[i]
-
-            body_position: jph.RVec3
-
-            jph.BodyInterface_GetPosition(
-                body_interface,
-                body.id,
-                &body_position,
-            )
-
-            t.position[0] = body_position[0]
-            t.position[1] =
-                body_position[1] +
-                body.visual_y_offset
-            t.position[2] = body_position[2]
-        }
-
-        // ============================================================
-        // Camera follow
-        // ============================================================
-
-        player_transforms = ecs.slice(&player_view, Transform)
-
-        if len(player_transforms) > 0 {
-            player_transform := player_transforms[0]
-            p := player_transform.position
-
-            camera.target = [3]f32{
-                p[0],
-                p[1],
-                p[2],
-            }
-
-            camera.position = [3]f32{
-                p[0],
-                p[1] + camera_height,
-                p[2] + CAMERA_DISTANCE,
-            }
-        }
-
-        // ============================================================
-        // Mouse aiming
-        // ============================================================
-
-        mouse_ray := rl.GetScreenToWorldRay(
-            rl.GetMousePosition(),
-            camera,
-        )
-
-        // Intersect mouse ray with ground plane Y = 0
-        if mouse_ray.direction[1] < -0.0001 {
-            hit_t :=
-                -FLOOR_Y +
-                mouse_ray.position[1]
-
-            hit_t /= -mouse_ray.direction[1]
-
-            mouse_world := [3]f32{
-                mouse_ray.position[0] +
-                    mouse_ray.direction[0] * hit_t,
-
-                FLOOR_Y,
-
-                mouse_ray.position[2] +
-                    mouse_ray.direction[2] * hit_t,
-            }
-
-            for player_transform in player_transforms {
-                dir_x :=
-                    mouse_world[0] -
-                    player_transform.position[0]
-
-                dir_z :=
-                    mouse_world[2] -
-                    player_transform.position[2]
-
-                if dir_x * dir_x + dir_z * dir_z > 0.001 {
-                    angle :=
-                        math.atan2(
-                            dir_x,
-                            dir_z,
-                        )
-
-                    player_transform.rotation_y =
-                        math.to_degrees(angle) +
-                        MODEL_YAW_OFFSET
-                }
-            }
-        }
+        update_player_rotation(&camera, &player_transforms)
 
 		// ========================================================
 		// Render
 		// ========================================================
 
-		rl.BeginDrawing()
-		rl.ClearBackground(rl.SKYBLUE)
-
-		rl.BeginMode3D(camera)
-
-
-		// --------------------------------------------------------
-		// Render model entities
-		// --------------------------------------------------------
-
-		model_transforms := ecs.slice(&model_view, Transform)
-		model_renderers  := ecs.slice(&model_view, Model_Renderer)
-
-		for i in 0..<len(model_transforms) {
-			t := model_transforms[i]
-			r := model_renderers[i]
-
-			rl.DrawModelEx(
-            r.model^,
-            t.position,
-
-            // Rotate around Y
-            [3]f32{0, 1, 0},
-
-            t.rotation_y,
-
-            [3]f32{
-                t.scale,
-                t.scale,
-                t.scale,
-            },
-
-            rl.WHITE,
-        )
-		}
-
-
-		// --------------------------------------------------------
-		// Render box entities
-		// --------------------------------------------------------
-
-		box_transforms := ecs.slice(&box_view, Transform)
-		box_renderers  := ecs.slice(&box_view, Box_Renderer)
-
-		for i in 0..<len(box_transforms) {
-			t := box_transforms[i]
-			box := box_renderers[i]
-
-			rl.DrawCubeV(
-				t.position,
-				box.size,
-				box.color,
-			)
-
-			rl.DrawCubeWiresV(
-				t.position,
-				box.size,
-				rl.DARKGRAY,
-			)
-		}
-
-
-		rl.DrawGrid(20, 1)
-
-		rl.EndMode3D()
-
-		rl.DrawFPS(10, 10)
-
-		rl.EndDrawing()
+        render(&camera, &model_view, &box_view)
+        
 	}
 }
+
+render ::proc(camera: ^rl.Camera3D, model_view: ^ecs.View, box_view: ^ecs.View) {
+
+    rl.BeginDrawing()
+    rl.ClearBackground(rl.SKYBLUE)
+
+    rl.BeginMode3D(camera^)
+
+
+    // --------------------------------------------------------
+    // Render model entities
+    // --------------------------------------------------------
+
+    model_transforms := ecs.view__column_slice(model_view, Transform)
+    model_renderers  := ecs.view__column_slice(model_view, Model_Renderer)
+
+    for i in 0..<len(model_transforms) {
+        t := model_transforms[i]
+        r := model_renderers[i]
+
+        rl.DrawModelEx(
+        r.model^,
+        t.position,
+
+        // Rotate around Y
+        [3]f32{0, 1, 0},
+
+        t.rotation_y,
+
+        [3]f32{
+            t.scale,
+            t.scale,
+            t.scale,
+        },
+
+        rl.WHITE,
+    )
+    }
+
+
+    // --------------------------------------------------------
+    // Render box entities
+    // --------------------------------------------------------
+
+    box_transforms := ecs.view__column_slice(box_view, Transform)
+    box_renderers  := ecs.view__column_slice(box_view, Box_Renderer)
+
+    for i in 0..<len(box_transforms) {
+        t := box_transforms[i]
+        box := box_renderers[i]
+
+        rl.DrawCubeV(
+            t.position,
+            box.size,
+            box.color,
+        )
+
+        rl.DrawCubeWiresV(
+            t.position,
+            box.size,
+            rl.DARKGRAY,
+        )
+    }
+
+
+    rl.DrawGrid(20, 1)
+
+    rl.EndMode3D()
+
+    rl.DrawFPS(10, 10)
+
+    rl.EndDrawing()
+}
+
+tune_camera :: proc(camera_height: ^f32) {
+    // ============================================================
+    // Temporary camera tuning
+    // ============================================================
+
+    camera_changed := false
+
+    if rl.IsKeyPressed(.UP) {
+        camera_height^ += CAMERA_STEP
+        camera_changed = true
+    }
+
+    if rl.IsKeyPressed(.DOWN) {
+        camera_height^ -= CAMERA_STEP
+
+        if camera_height^ < 1 {
+            camera_height^ = 1
+        }
+
+        camera_changed = true
+    }
+
+    if camera_changed {
+        camera_angle :=
+            math.atan2(
+                f64(camera_height^),
+                f64(CAMERA_DISTANCE),
+            ) * 180.0 / math.PI
+
+        fmt.printf(
+            "Camera -> Height: %.1f | Distance: %.1f | Angle: %.1f degrees\n",
+            camera_height,
+            CAMERA_DISTANCE,
+            camera_angle,
+        )
+    }
+}
+
+get_player_tranforms :: proc(player_view: ^ecs.View, body_interface: ^jph.BodyInterface) -> []^Transform {
+    // ============================================================
+    // Player input
+    // ============================================================
+
+    player_transforms := ecs.view__column_slice(player_view, Transform)
+    player_velocities := ecs.view__column_slice(player_view, Velocity)
+    player_controllers := ecs.view__column_slice(player_view, Player_Controller)
+    player_physics_bodies := ecs.view__column_slice(player_view, Physics_Body)
+
+    for i in 0..<len(player_transforms) {
+        v := player_velocities[i]
+        controller := player_controllers[i]
+
+        move_x: f32 = 0
+        move_z: f32 = 0
+
+        if rl.IsKeyDown(.W) {
+            move_z -= 1
+        }
+
+        if rl.IsKeyDown(.S) {
+            move_z += 1
+        }
+
+        if rl.IsKeyDown(.A) {
+            move_x -= 1
+        }
+
+        if rl.IsKeyDown(.D) {
+            move_x += 1
+        }
+
+        // Prevent diagonal movement from being faster
+        length := math.sqrt(
+            move_x * move_x +
+            move_z * move_z,
+        )
+
+        if length > 0 {
+            move_x /= length
+            move_z /= length
+        }
+
+        v.value[0] = move_x * controller.speed
+        v.value[2] = move_z * controller.speed
+
+        body := player_physics_bodies[i]
+
+        jolt_velocity: jph.Vec3
+
+        jph.BodyInterface_GetLinearVelocity(
+            body_interface,
+            body.id,
+            &jolt_velocity,
+        )
+
+        // We control X/Z.
+        // Jolt retains control of Y for gravity.
+        jolt_velocity[0] = v.value[0]
+        jolt_velocity[2] = v.value[2]
+
+        jph.BodyInterface_SetLinearVelocity(
+            body_interface,
+            body.id,
+            &jolt_velocity,
+        )
+
+        if move_x != 0 || move_z != 0 {
+            jph.BodyInterface_ActivateBody(
+                body_interface,
+                body.id,
+            )
+        }
+    }
+
+    return player_transforms
+}
+
+update_ecs_physics :: proc(physics_sync_view: ^ecs.View, body_interface: ^jph.BodyInterface) {
+    // ============================================================
+    // Sync Jolt -> ECS
+    // ============================================================
+
+    physics_transforms :=
+        ecs.slice(physics_sync_view, Transform)
+
+    physics_body_components :=
+        ecs.slice(physics_sync_view, Physics_Body)
+
+    for i in 0..<len(physics_transforms) {
+        t := physics_transforms[i]
+        body := physics_body_components[i]
+
+        body_position: jph.RVec3
+
+        jph.BodyInterface_GetPosition(
+            body_interface,
+            body.id,
+            &body_position,
+        )
+
+        t.position[0] = body_position[0]
+        t.position[1] =
+            body_position[1] +
+            body.visual_y_offset
+        t.position[2] = body_position[2]
+    }
+}
+
+update_camera_position :: proc(player_transforms: ^[]^Transform, player_view: ^ecs.View, camera: ^rl.Camera3D, camera_height: ^f32) {
+    // ============================================================
+    // Camera follow
+    // ============================================================
+
+    player_transforms^ = ecs.view__column_slice(player_view, Transform)
+
+    if len(player_transforms) > 0 {
+        player_transform := player_transforms[0]
+        p := player_transform.position
+
+        camera.target = [3]f32{
+            p[0],
+            p[1],
+            p[2],
+        }
+
+        camera.position = [3]f32{
+            p[0],
+            p[1] + camera_height^,
+            p[2] + CAMERA_DISTANCE,
+        }
+    }
+}
+
+update_player_rotation :: proc(camera: ^rl.Camera3D, player_transforms: ^[]^Transform) {
+    // ============================================================
+    // Mouse aiming
+    // ============================================================
+
+    mouse_ray := rl.GetScreenToWorldRay(
+        rl.GetMousePosition(),
+        camera^,
+    )
+
+    // Intersect mouse ray with ground plane Y = 0
+    if mouse_ray.direction[1] < -0.0001 {
+        hit_t :=
+            -FLOOR_Y +
+            mouse_ray.position[1]
+
+        hit_t /= -mouse_ray.direction[1]
+
+        mouse_world := [3]f32{
+            mouse_ray.position[0] +
+                mouse_ray.direction[0] * hit_t,
+
+            FLOOR_Y,
+
+            mouse_ray.position[2] +
+                mouse_ray.direction[2] * hit_t,
+        }
+
+        for player_transform in player_transforms {
+            dir_x :=
+                mouse_world[0] -
+                player_transform.position[0]
+
+            dir_z :=
+                mouse_world[2] -
+                player_transform.position[2]
+
+            if dir_x * dir_x + dir_z * dir_z > 0.001 {
+                angle :=
+                    math.atan2(
+                        dir_x,
+                        dir_z,
+                    )
+
+                player_transform.rotation_y =
+                    math.to_degrees(angle) +
+                    MODEL_YAW_OFFSET
+            }
+        }
+    }
+}
+
