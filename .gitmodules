@@ -1,0 +1,3 @@
+[submodule "ode_ecs"]
+	path = ode_ecs
+	url = https://github.com/odin-engine/ode_ecs.git
