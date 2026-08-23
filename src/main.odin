@@ -96,23 +96,13 @@ main :: proc() {
     fmt.println("Mesh count: ", soldier_model.meshCount)
     fmt.println("Material count: ", soldier_model.materialCount)
 
-    // if !rl.IsModelValid(soldier_model) {
-    //     fmt.println("ERROR: Failed to load soldier model")
-    //     return
-    // }
+
     if soldier_model.meshCount == 0 {
         fmt.println("ERROR: Soldier model has no meshes")
         return
     }
 
     defer rl.UnloadModel(soldier_model)
-
-	// soldier_model := rl.LoadModel(
-	// 	"assets/models/Character_Soldier.gltf",
-	// )
-	// defer rl.UnloadModel(soldier_model)
-
-	// assert(rl.IsModelValid(soldier_model))
 
 	soldier_bounds := rl.GetModelBoundingBox(soldier_model)
 
@@ -483,15 +473,6 @@ main :: proc() {
         floor_body_id,
     )
 
-    // platform_physics, platform_physics_err :=
-    //     ecs.add_component(&physics_bodies, platform)
-
-    // assert(platform_physics_err == nil)
-
-    // platform_physics^ = Physics_Body{
-    //     id              = floor_body_id,
-    //     visual_y_offset = 0,
-    // }
 
     jph.PhysicsSystem_OptimizeBroadPhase(physics_system)
 
@@ -612,48 +593,6 @@ main :: proc() {
                 )
             }
         }
-
-		// ========================================================
-		// Physics system
-		// ========================================================
-
-		// physics_transforms := ecs.slice(&physics_view, Transform)
-		// physics_velocities := ecs.slice(&physics_view, Velocity)
-		// physics_colliders  := ecs.slice(&physics_view, Ground_Collider)
-
-		// for i in 0..<len(physics_transforms) {
-		// 	t := physics_transforms[i]
-		// 	v := physics_velocities[i]
-		// 	c := physics_colliders[i]
-
-
-		// 	// Gravity
-		// 	v.value[1] += GRAVITY * dt
-
-
-		// 	// Integrate velocity
-		// 	t.position[0] += v.value[0] * dt
-		// 	t.position[1] += v.value[1] * dt
-		// 	t.position[2] += v.value[2] * dt
-
-
-		// 	// Bottom of the actual model
-		// 	model_bottom :=
-		// 		t.position[1] +
-		// 		c.local_min_y * t.scale
-
-
-		// 	// Simple platform collision
-		// 	if model_bottom < FLOOR_Y {
-		// 		t.position[1] =
-		// 			FLOOR_Y -
-		// 			c.local_min_y * t.scale
-
-		// 		v.value[1] = 0
-		// 	}
-		// }
-
-        
 
         // ============================================================
         // Jolt physics
